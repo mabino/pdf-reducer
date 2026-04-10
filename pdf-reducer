@@ -1,0 +1,277 @@
+#!/bin/bash
+
+# ANSI Color Codes
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+CYAN='\033[0;36m'
+BOLD='\033[1m'
+NC='\033[0m' # No Color
+
+# Default values
+quality="ebook"
+grayscale=0
+preserve_dates=0
+replace_original=0
+dry_run=0
+output_file_custom=""
+input_path=""
+
+# Global stats
+total_files_processed=0
+total_orig_size=0
+total_new_size=0
+total_saved_size=0
+
+# Help function
+print_help() {
+    cat << EOF
+${BOLD}Usage:${NC} $(basename "$0") [OPTIONS] <input-file-or-directory>
+
+A tool to reduce the file size of scanned PDF documents using Ghostscript.
+
+${BOLD}Options:${NC}
+  -h, --help                Show this help message and exit
+  -g, --grayscale           Convert the PDF to black and white (grayscale)
+                            By default, color is preserved.
+  -q, --quality <level>     Set the output quality/resolution. Options:
+                              screen   (72 dpi)   - lowest quality, smallest size
+                              ebook    (150 dpi)  - good for reading on screens (default)
+                              printer  (300 dpi)  - higher quality, good for printing
+                              prepress (300 dpi)  - highest quality, largest size
+  -o, --output <file>       Specify the output file name (only works for single file input).
+  -p, --preserve-dates      Preserve the original modification and creation dates.
+  -r, --replace             Rename original with -original and keep original name for reduced version.
+  -d, --dry-run             Perform a dry run (shows what would happen without modifying anything).
+
+${BOLD}Examples:${NC}
+  $(basename "$0") document.pdf
+  $(basename "$0") /path/to/pdf/folder/
+  $(basename "$0") -g --quality screen document.pdf
+  $(basename "$0") -r -p folder/
+EOF
+}
+
+# Function to process a single PDF
+process_pdf() {
+    local input_file="$1"
+    local output_file="$2"
+    local original_output_requested=0
+    
+    if [[ -n "$output_file" ]]; then
+        original_output_requested=1
+    fi
+
+    # Construct default output filename if not provided
+    if [[ -z "$output_file" ]]; then
+        local filename=$(basename -- "$input_file")
+        local extension="${filename##*.}"
+        local filename_no_ext="${filename%.*}"
+        local dir=$(dirname -- "$input_file")
+        output_file="$dir/${filename_no_ext}-reduced.${extension}"
+    fi
+
+    echo -e "${CYAN}----------------------------------------${NC}"
+    echo -e "${BOLD}Input:${NC}  $input_file"
+
+    if [[ $dry_run -eq 1 ]]; then
+        echo -e "${YELLOW}[DRY RUN] Would reduce to: $output_file${NC}"
+        return 0
+    fi
+
+    # Build ghostscript command
+    local gs_args=(
+        "-sDEVICE=pdfwrite"
+        "-dCompatibilityLevel=1.4"
+        "-dPDFSETTINGS=/${quality}"
+        "-dNOPAUSE"
+        "-dQUIET"
+        "-dBATCH"
+    )
+
+    if [[ $grayscale -eq 1 ]]; then
+        gs_args+=(
+            "-sColorConversionStrategy=Gray"
+            "-dProcessColorModel=/DeviceGray"
+        )
+    fi
+
+    gs_args+=("-sOutputFile=$output_file" "$input_file")
+
+    # Run ghostscript
+    gs "${gs_args[@]}"
+
+    if [ $? -eq 0 ]; then
+        # Calculate sizes
+        local original_size
+        local new_size
+        if [[ "$OSTYPE" == "darwin"* ]]; then
+            original_size=$(stat -f%z "$input_file")
+            new_size=$(stat -f%z "$output_file")
+        else
+            original_size=$(stat -c%s "$input_file")
+            new_size=$(stat -c%s "$output_file")
+        fi
+
+        # Check for size reduction
+        if [ "$new_size" -ge "$original_size" ]; then
+            echo -e "${YELLOW}Note: No size reduction achieved (Original: $((original_size/1024))KB, New: $((new_size/1024))KB). Skipping.${NC}"
+            rm "$output_file"
+            return 0
+        fi
+
+        # Update stats
+        ((total_files_processed++))
+        ((total_orig_size += original_size))
+        ((total_new_size += new_size))
+        ((total_saved_size += (original_size - new_size)))
+
+        local saved_kb=$(( (original_size - new_size) / 1024 ))
+        local reduction=$(( (original_size - new_size) * 100 / original_size ))
+
+        # Proceed with timestamp preservation
+        if [[ $preserve_dates -eq 1 ]]; then
+            touch -r "$input_file" "$output_file"
+        fi
+        
+        # Handle original replacement
+        if [[ $replace_original -eq 1 && $original_output_requested -eq 0 ]]; then
+            local filename=$(basename -- "$input_file")
+            local extension="${filename##*.}"
+            local filename_no_ext="${filename%.*}"
+            local dir=$(dirname -- "$input_file")
+            local backup_file="$dir/${filename_no_ext}-original.${extension}"
+            
+            mv "$input_file" "$backup_file"
+            mv "$output_file" "$input_file"
+            echo -e "${GREEN}Success! Reduced from $((original_size/1024))KB to $((new_size/1024))KB (${reduction}% saved).${NC}"
+            echo -e "Original backed up to: $backup_file"
+        else
+            echo -e "${GREEN}Success! Reduced from $((original_size/1024))KB to $((new_size/1024))KB (${reduction}% saved).${NC}"
+            echo -e "Output: $output_file"
+        fi
+    else
+        echo -e "${RED}Error: Failed to process $input_file${NC}" >&2
+    fi
+}
+
+# Parse command line arguments
+while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+        -h|--help)
+            print_help
+            exit 0
+            ;;
+        -g|--grayscale)
+            grayscale=1
+            shift
+            ;;
+        -p|--preserve-dates)
+            preserve_dates=1
+            shift
+            ;;
+        -r|--replace)
+            replace_original=1
+            shift
+            ;;
+        -d|--dry-run)
+            dry_run=1
+            shift
+            ;;
+        -q|--quality)
+            if [[ -n "$2" && "$2" != -* ]]; then
+                quality="$2"
+                shift 2
+            else
+                echo -e "${RED}Error: Argument for $1 is missing.${NC}" >&2
+                exit 1
+            fi
+            ;;
+        -o|--output)
+            if [[ -n "$2" && "$2" != -* ]]; then
+                output_file_custom="$2"
+                shift 2
+            else
+                echo -e "${RED}Error: Argument for $1 is missing.${NC}" >&2
+                exit 1
+            fi
+            ;;
+        -*)
+            echo -e "${RED}Error: Unknown option $1${NC}" >&2
+            echo "Use -h or --help for usage information." >&2
+            exit 1
+            ;;
+        *)
+            if [[ -z "$input_path" ]]; then
+                input_path="$1"
+            else
+                echo -e "${RED}Error: Multiple input paths are not supported.${NC}" >&2
+                exit 1
+            fi
+            shift
+            ;;
+    esac
+done
+
+# Check if input path is provided
+if [[ -z "$input_path" ]]; then
+    echo -e "${RED}Error: Missing input file or directory.${NC}" >&2
+    echo "Use -h or --help for usage information." >&2
+    exit 1
+fi
+
+# Check if input path exists
+if [ ! -e "$input_path" ]; then
+    echo -e "${RED}Error: Path '$input_path' not found.${NC}" >&2
+    exit 1
+fi
+
+# Validate quality level
+if [[ ! "$quality" =~ ^(screen|ebook|printer|prepress)$ ]]; then
+    echo -e "${RED}Error: Invalid quality level '$quality'.${NC}" >&2
+    exit 1
+fi
+
+# Check if ghostscript is installed
+if ! command -v gs &> /dev/null; then
+    echo -e "${RED}Error: Ghostscript (gs) is not installed.${NC}" >&2
+    exit 1
+fi
+
+echo -e "${CYAN}${BOLD}Configuration:${NC}"
+echo -e "  Mode:    $( [[ $grayscale -eq 1 ]] && echo "Grayscale" || echo "Color (preserved)" )"
+echo -e "  Quality: $quality"
+echo -e "  Dry Run: $( [[ $dry_run -eq 1 ]] && echo -e "${YELLOW}Enabled${NC}" || echo "Disabled" )"
+
+# Process input
+if [ -d "$input_path" ]; then
+    echo -e "  Target:  Directory ($input_path)"
+    echo -e ""
+    
+    # Use find to locate PDFs recursively
+    while IFS= read -r -d '' pdf_file; do
+        process_pdf "$pdf_file" ""
+    done < <(find "$input_path" -type f \( -iname "*.pdf" \) -print0)
+    
+else
+    echo -e "  Target:  File ($input_path)"
+    echo -e ""
+    process_pdf "$input_path" "$output_file_custom"
+fi
+
+# Final summary report
+if [[ $dry_run -eq 0 && $total_files_processed -gt 0 ]]; then
+    echo -e ""
+    echo -e "${GREEN}${BOLD}========================================${NC}"
+    echo -e "${GREEN}${BOLD}         FINAL SUMMARY REPORT           ${NC}"
+    echo -e "${GREEN}${BOLD}========================================${NC}"
+    printf "${CYAN}%-20s${NC} %d\n" "Files Processed:" "$total_files_processed"
+    printf "${CYAN}%-20s${NC} %'d KB\n" "Total Orig Size:" "$((total_orig_size / 1024))"
+    printf "${CYAN}%-20s${NC} %'d KB\n" "Total New Size:"  "$((total_new_size / 1024))"
+    echo -e "----------------------------------------"
+    printf "${GREEN}${BOLD}%-20s${NC} %'d KB (%d%% total saved)\n" "Total Savings:" "$((total_saved_size / 1024))" "$((total_saved_size * 100 / total_orig_size))"
+    echo -e "${GREEN}${BOLD}========================================${NC}"
+elif [[ $dry_run -eq 0 ]]; then
+    echo -e ""
+    echo -e "${YELLOW}No PDFs were reduced.${NC}"
+fi
