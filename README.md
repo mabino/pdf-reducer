@@ -1,16 +1,6 @@
 # PDF Reducer
 
-A powerful and simple bash script to reduce the file size of scanned PDF documents using Ghostscript. It supports batch processing of directories, dry-run mode, grayscale conversion, and timestamp preservation.
-
-## Features
-
-- **Batch Processing:** Reduce all PDFs in a directory and its subdirectories recursively.
-- **Grayscale Conversion:** Optional conversion to black and white to save even more space.
-- **Quality Presets:** Choose from several resolution presets (screen, ebook, printer, prepress).
-- **Dry Run Mode:** See what would happen without modifying any files.
-- **Metadata Preservation:** Option to keep original file modification and creation dates.
-- **Safe Replacement:** Option to rename original files to `-original.pdf` and keep the original name for the reduced version.
-- **Detailed Reporting:** Colorful summary report showing total space saved across all processed files.
+A simple bash script to reduce the file size of scanned PDF documents using Ghostscript. Supports batch processing and timestamp preservation.
 
 ## Installation
 
@@ -64,7 +54,3 @@ Replace original files in a directory after a dry run verification:
 ./pdf-reducer -d -r /path/to/folder/  # Verify first
 ./pdf-reducer -r /path/to/folder/     # Execute
 ```
-
-## License
-
-MIT
